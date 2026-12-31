@@ -107,6 +107,44 @@ def test_edge_cases_and_validation():
         GenerationConfig(temperature=0.0).validate()
 
 
+def test_top_k_sampling_and_eos_early_stop(monkeypatch):
+    model, tok = build_tiny_model_and_tokenizer("cpu")
+    torch.manual_seed(0)
+    sampled = manual_generate_with_kv(
+        model,
+        tok,
+        "Sampling check",
+        config=GenerationConfig(max_new_tokens=6, do_sample=True, temperature=0.8, top_k=5, stop_on_eos=False),
+        device="cpu",
+    )
+    assert sampled.generated_tokens == 6
+
+    # Force argmax to emit eos_token_id (0) on step 1 -> must stop immediately at 1 token
+    class _EosOnFirstStep(torch.nn.Module):
+        def __init__(self, base):
+            super().__init__()
+            self.base = base
+
+        def parameters(self, recurse=True):
+            return self.base.parameters(recurse=recurse)
+
+        def forward(self, input_ids, attention_mask=None, use_cache=True, **kwargs):
+            out = self.base(input_ids=input_ids, attention_mask=attention_mask, use_cache=use_cache, **kwargs)
+            out.logits[:, -1, :] = -100.0
+            out.logits[:, -1, tok.eos_token_id] = 100.0
+            return out
+
+    eos_res = manual_generate_with_kv(
+        _EosOnFirstStep(model),
+        tok,
+        "Stop early",
+        config=GenerationConfig(max_new_tokens=10, do_sample=False, stop_on_eos=True),
+        device="cpu",
+    )
+    assert eos_res.generated_tokens == 1
+    assert eos_res.token_ids[-1] == tok.eos_token_id
+
+
 def test_batched_left_padding_matches_single_prompt():
     model, tok = build_tiny_model_and_tokenizer("cpu")
     prompts = ["short", "a somewhat longer prompt for padding check"]
